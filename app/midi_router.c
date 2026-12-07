@@ -27,6 +27,15 @@ static uint32_t clock_seen, clock_phase;
 static uint32_t resume_phase;
 static unsigned clock_first, resume_first, master_running;
 static uint32_t dropped;
+/* Local Control (CC 122) from a computer over USB or BLE overrides LOCAL off
+ * and KEY OUT on, keys also going to the requesting port, until Local Control
+ * on, that port going away, or power-off. Never saved: the panel settings
+ * stay as the player set them. The routing task posts each request as
+ * serial << 8 | port << 1 | off; the control task applies it. */
+enum { LOCAL_CONTROL = 122 };
+static WORD remote_request;
+static unsigned remote_serial;               /* routing task only */
+static unsigned remote_seen, remote_off, remote_port; /* control task only */
 /* Boards with independent held-key state discard its old MIDI ownership when
  * routing changes. FM1's common panel already retries released keys itself. */
 extern void groove_midi_panel_reset(void) __attribute__((weak));
@@ -217,9 +226,39 @@ static void release_owner(unsigned owner, unsigned ports)
         }
     }
 }
+static unsigned live_flags(void)
+{
+    return remote_off ? config.flags | LOCAL_OFF | LIVE_OUT : config.flags;
+}
+static unsigned live_ports(void)
+{
+    unsigned ports = config.flags & 7U;
+    if (remote_off) ports |= 1U << remote_port;
+    return ports & fm1_midi_output_ports();
+}
+/* Switching where keys sound leaves notes held on the old path; release them
+ * as a routing change from the panel does. */
+static void remote_switch(unsigned off, unsigned port)
+{
+    remote_off = off; remote_port = port;
+    groove_midi_panic();
+    if (groove_midi_panel_reset) groove_midi_panel_reset();
+    const uint8_t reset = 0xff; (void)fm1_midi_post(&reset, 1);
+}
+static void remote_poll(unsigned ready)
+{
+    unsigned request = remote_request;
+    if (request != remote_seen) {
+        remote_seen = request;
+        unsigned off = request & 1U, port = (request >> 1) & 3U;
+        if (off != remote_off || (off && port != remote_port)) remote_switch(off, port);
+    }
+    if (remote_off && !(ready & (1U << remote_port))) remote_switch(0, remote_port);
+}
 void groove_midi_poll(void)
 {
     unsigned ready = fm1_midi_ready_ports();
+    remote_poll(ready);
     for (unsigned p = 0; p < 3; ++p) {
         if ((ready_seen & ~ready) & (1U << p)) recover(p);
         if (!(ready & (1U << p))) continue;
@@ -286,22 +325,23 @@ int groove_midi_local(const uint8_t *m, size_t n)
     /* An Off/unmapped channel is intentionally silent, not a queue failure.
      * The panel interprets failure as a lost key and performs a global reset. */
     if (!targets) return 0;
-    int result = (config.flags & LOCAL_OFF) ? 0 : fm1_midi_post(m, n);
+    unsigned flags = live_flags();
+    int result = (flags & LOCAL_OFF) ? 0 : fm1_midi_post(m, n);
     if (result) { groove_midi_panic(); return result; }
-    if (!(config.flags & LIVE_OUT)) return 0;
+    if (!(flags & LIVE_OUT)) return 0;
     unsigned note = (m[0] & 0xe0U) == 0x80U;
     for (unsigned track=0;track<GROOVE_TRACKS;++track) if (targets & (1U<<track)) {
-        if (note && !(config.flags & LOCAL_OFF) && groove_arp_enabled(track) && groove_midi_mode(track)) continue;
+        if (note && !(flags & LOCAL_OFF) && groove_arp_enabled(track) && groove_midi_mode(track)) continue;
         uint8_t data[3] = {(uint8_t)((m[0] & 0xf0U) | channel(track)), m[1], n > 2 ? m[2] : 0};
-        send_event(8U + track, config.flags & 7U, data);
+        send_event(8U + track, live_ports(), data);
     }
     return 0;
 }
 void groove_midi_fader(unsigned track, unsigned value)
 {
-    if (!(config.flags & LIVE_OUT)) return;
+    if (!(live_flags() & LIVE_OUT)) return;
     uint8_t m[3] = {(uint8_t)(0xb0U | channel(track)), 7, (uint8_t)value};
-    send_event(8U + track, config.flags & 7U, m);
+    send_event(8U + track, live_ports(), m);
 }
 int groove_midi_clock_accept(unsigned source, uint8_t status)
 {
@@ -321,6 +361,13 @@ void fm1_app_midi_received(unsigned source, const uint8_t *m, size_t n)
     if (source >= 3 || !m || !n || n > 3) return;
     unsigned clock = m[0] == 0xf8 || m[0] == 0xfa || m[0] == 0xfb || m[0] == 0xfc || m[0] == 0xf2;
     if (clock && !groove_midi_clock_accept(source, m[0])) return;
+    if (n == 3 && (m[0] & 0xf0U) == 0xb0U && m[1] == LOCAL_CONTROL &&
+        (source == FM1_MIDI_USB || source == FM1_MIDI_BLE)) {
+        remote_serial = (remote_serial + 1U) & 0xffffffU;
+        remote_request = remote_serial << 8 | source << 1 | (m[2] < 64 ? 1U : 0U);
+        fm1_control_request();
+        return;
+    }
     (void)fm1_midi_post(m, n);
     if (m[0] == 0xff) enqueue(2, 0, (config.flags | config.thru) & 7U, 0xff, 0, 0);
     if (((config.thru >> 3) & 3U) == source && m[0] != 0xff && (m[0] < 0xf0 || clock)) {

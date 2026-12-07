@@ -1,3 +1,13 @@
+# ChordLooper Companion
+
+Firmware for the M-VAVE FM-1, made to work with [ChordLooper](https://chordlooper.com): the FM-1's keys can be used apart from its sound, under ChordLooper's control. Later: General MIDI sounds, and songs and setlists that play without a computer. Plans: [docs/companion-plan.md](docs/companion-plan.md); building and flashing: [README_BUILD.md](README_BUILD.md).
+
+It is a modified version of M-VAVE's FM-1 Open firmware (V14), under the same licence (GPLv3 with M-VAVE's linking exception, see [LICENSE.md](LICENSE.md)). It is not made, endorsed or supported by M-VAVE. What changed is listed in [MODIFICATIONS.md](MODIFICATIONS.md). Installing any firmware is at your own risk: back up your projects, sounds and samples first.
+
+M-VAVE's own README for FM-1 Open follows, unchanged.
+
+---
+
 # FM1 Open V14
 
 English · [简体中文](README.zh-CN.md)
