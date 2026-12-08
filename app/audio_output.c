@@ -32,8 +32,9 @@ FM1_AUDIO_CODE void fm1_output_mix(int32_t *output)
     int usb_frames = fm1_usb_audio_read(usb_pcm, FM1_BLOCK_FRAMES, usb_gain);
     unsigned left = ((unsigned)usb_gain[0] * output_gain) >> 7;
     unsigned right = ((unsigned)usb_gain[1] * output_gain) >> 7;
-    /* Accumulate USB before clipping, then add Bluetooth.
-     * Discard the block if the USB stream resets. */
+    int bluetooth = fm1_bluetooth_audio_read(bluetooth_pcm, FM1_BLOCK_FRAMES) == FM1_BLOCK_FRAMES;
+    /* One pass, mixing USB and Bluetooth before clipping: the program image
+     * has no room for a second loop. Discard the block if the USB stream resets. */
     for (unsigned i = 0; i < FM1_BLOCK_WORDS; ++i) {
         int64_t value = ((int64_t)output[i] * output_gain) >> 7;
         int64_t capture = output[i];
@@ -41,18 +42,12 @@ FM1_AUDIO_CODE void fm1_output_mix(int32_t *output)
             value += ((int64_t)usb_pcm[i] * ((i & 1U) ? right : left)) >> 7;
             capture += ((int64_t)usb_pcm[i] * usb_gain[i & 1U]) >> 7;
         }
+        if (bluetooth) {
+            value += (int32_t)bluetooth_pcm[i] * (int32_t)(output_gain * 2U);
+            capture += (int32_t)bluetooth_pcm[i] * (int32_t)(UNITY_Q7 * 2U);
+        }
         output[i] = usb_frames == -2 ? 0 : limit(value);
         usb_capture[i] = usb_frames == -2 ? 0 : limit(capture);
-    }
-    if (fm1_bluetooth_audio_read(bluetooth_pcm, FM1_BLOCK_FRAMES) == FM1_BLOCK_FRAMES) {
-        /* output is already clipped to 24 bits. Adding signed 16-bit PCM
-         * times at most 256 fits in 25 bits, so this stage needs no int64. */
-        for (unsigned i = 0; i < FM1_BLOCK_WORDS; ++i) {
-            int32_t value = output[i] + (int32_t)bluetooth_pcm[i] * (int32_t)(output_gain * 2U);
-            output[i] = value > 8388607 ? 8388607 : value < -8388608 ? -8388608 : value;
-            int32_t capture = usb_capture[i] + (int32_t)bluetooth_pcm[i] * (int32_t)(UNITY_Q7 * 2U);
-            usb_capture[i] = capture > 8388607 ? 8388607 : capture < -8388608 ? -8388608 : capture;
-        }
     }
     (void)fm1_usb_audio_write(usb_capture, FM1_BLOCK_FRAMES);
 }
