@@ -361,10 +361,8 @@ void fm1_app_midi_received(unsigned source, const uint8_t *m, size_t n)
     if (source >= 3 || !m || !n || n > 3) return;
     unsigned clock = m[0] == 0xf8 || m[0] == 0xfa || m[0] == 0xfb || m[0] == 0xfc || m[0] == 0xf2;
     if (clock && !groove_midi_clock_accept(source, m[0])) return;
-    if (n == 3 && (m[0] & 0xf0U) == 0xb0U && m[1] == LOCAL_CONTROL &&
-        (source == FM1_MIDI_USB || source == FM1_MIDI_BLE)) {
-        remote_serial = (remote_serial + 1U) & 0xffffffU;
-        remote_request = remote_serial << 8 | source << 1 | (m[2] < 64 ? 1U : 0U);
+    if (n == 3 && (m[0] & 0xf0U) == 0xb0U && m[1] == LOCAL_CONTROL && source != FM1_MIDI_DIN) {
+        remote_request = ++remote_serial << 8 | source << 1 | (m[2] < 64 ? 1U : 0U);
         fm1_control_request();
         return;
     }
