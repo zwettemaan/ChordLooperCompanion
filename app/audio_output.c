@@ -6,6 +6,10 @@
 static unsigned output_gain;
 static int32_t usb_pcm[FM1_BLOCK_WORDS] __attribute__((aligned(32)));
 static int16_t bluetooth_pcm[FM1_BLOCK_WORDS] __attribute__((aligned(32)));
+/* The computer records its own mix at unity gain, so its level is set on the
+ * computer, not by MASTER; MASTER sets only the speaker and headphones. */
+static int32_t usb_capture[FM1_BLOCK_WORDS] __attribute__((aligned(32)));
+enum { UNITY_Q7 = 128 };
 
 void fm1_output_reset(void) { output_gain = 0; }
 static inline __attribute__((always_inline)) int32_t limit(int64_t value)
@@ -32,17 +36,23 @@ FM1_AUDIO_CODE void fm1_output_mix(int32_t *output)
      * Discard the block if the USB stream resets. */
     for (unsigned i = 0; i < FM1_BLOCK_WORDS; ++i) {
         int64_t value = ((int64_t)output[i] * output_gain) >> 7;
-        if (usb_frames == FM1_BLOCK_FRAMES)
+        int64_t capture = output[i];
+        if (usb_frames == FM1_BLOCK_FRAMES) {
             value += ((int64_t)usb_pcm[i] * ((i & 1U) ? right : left)) >> 7;
+            capture += ((int64_t)usb_pcm[i] * usb_gain[i & 1U]) >> 7;
+        }
         output[i] = usb_frames == -2 ? 0 : limit(value);
+        usb_capture[i] = usb_frames == -2 ? 0 : limit(capture);
     }
     if (fm1_bluetooth_audio_read(bluetooth_pcm, FM1_BLOCK_FRAMES) == FM1_BLOCK_FRAMES) {
         /* output is already clipped to 24 bits. Adding signed 16-bit PCM
-         * times at most 254 fits in 25 bits, so this stage needs no int64. */
+         * times at most 256 fits in 25 bits, so this stage needs no int64. */
         for (unsigned i = 0; i < FM1_BLOCK_WORDS; ++i) {
             int32_t value = output[i] + (int32_t)bluetooth_pcm[i] * (int32_t)(output_gain * 2U);
             output[i] = value > 8388607 ? 8388607 : value < -8388608 ? -8388608 : value;
+            int32_t capture = usb_capture[i] + (int32_t)bluetooth_pcm[i] * (int32_t)(UNITY_Q7 * 2U);
+            usb_capture[i] = capture > 8388607 ? 8388607 : capture < -8388608 ? -8388608 : capture;
         }
     }
-    (void)fm1_usb_audio_write(output, FM1_BLOCK_FRAMES);
+    (void)fm1_usb_audio_write(usb_capture, FM1_BLOCK_FRAMES);
 }

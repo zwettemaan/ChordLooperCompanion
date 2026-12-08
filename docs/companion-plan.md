@@ -31,6 +31,7 @@ Read from this repository's source (FM-1 Open V14, October 2026):
   - Flash: a user partition of 536,576 bytes (131 sectors of 4 KiB), with read, write and erase calls. Not transactional: records need a CRC and a staging sector, as `app/project.c` does.
 - **Storage use today:** 16 project slots of one sector each, one staging sector and the device settings (69,632 bytes); the rest (466,944 bytes) is the sample bank, which also holds the voice library and tuning tables at its end.
 - **File transfer:** FM-1 Open already has a SysEx transfer protocol of its own for projects, samples and voices (`app/transfer.c`), on the development manufacturer ID 0x7D.
+- **USB identity** (seen on a Mac, December 2026): FM-1 Open's USB device is `FM1 Community`, vendor ID 0x3654, product ID 0x7756, and its audio shows as two `USB-Audio` devices made by "Jieli Technology". The official V16 firmware is `FM-1`, 0x4C4A / 0xC755, with `FM-1 Midi` and `FM-1 Audio`. ChordLooper recognises an FM-1 by `FM-1` in the port name, so it has to learn these names too, or rely on [the marker](#6-the-marker). Whether the Companion can choose its own USB names depends on the binary SDK (to find out).
 - **Updater:** the standard FM-1 update protocol works over USB MIDI only, not Bluetooth (`sdk/WebUpdate.js`). The V15 recovery image, `sdk/firmware/FM-1_015.fwsc`, is Apache-2.0.
 - **Build:** Windows x64 only, with JieLi's PI32v2 toolchain 2.5.3 (`build.bat`, `sdk/Build.ps1`). The browser preview builds anywhere with WASI SDK.
 
@@ -63,6 +64,7 @@ Read from this repository's source (FM-1 Open V14, October 2026):
 - The firmware obeys **Local Control** (controller 122) on any channel, from USB or Bluetooth: below 64 is LOCAL off with KEY OUT on, the keys also going to the port that asked; 64 and up turns that off again. It overrides the panel's LOCAL and KEY OUT without changing or saving them, and ends when that port goes away. *Written (`app/midi_router.c`), not yet built or tested.*
 - KEY OUT defaults to on. FM-1 Open turns it on by default only on hardware with DIN MIDI out (`groove_midi_defaults` in `app/midi_router.c`), so on the FM-1, which has none, its keys send nothing until the player finds the setting.
 - Power-on default: local on, so the FM-1 plays as usual on its own. ChordLooper turns it off when it connects and on again when it leaves; the setting is not saved, so a crash leaves at most one session with silent keys.
+- **Sound to the computer apart from the speaker:** FM-1 Open sends one signal, after the master knob, to both the speaker/headphones and USB audio (`fm1_output_mix` in `app/audio_output.c`), so the computer's level follows the knob and the speaker can't be silenced while the computer listens. The Companion sends USB audio at full level, whatever the knob says (*written in `app/audio_output.c`, not yet built or tested*), and will have a setting, which ChordLooper can switch over its protocol, that silences the speaker and headphones.
 - Keys send on channel 1 at the velocity they are played, if the hardware senses velocity (the official firmware sends a fixed 90; to check).
 
 ### 4. The backing band

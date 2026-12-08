@@ -7,6 +7,7 @@ Modified by Rorohiko Ltd.:
 | File | Date | Change |
 |---|---|---|
 | `app/midi_router.c` | 2026-12-08 | Obeys Local Control (controller 122) from USB or Bluetooth: LOCAL off with KEY OUT on, keys also sent to the requesting port, without changing or saving the panel settings. |
+| `app/audio_output.c` | 2026-12-08 | USB audio to the computer at unity gain, independent of MASTER, which now sets only the speaker and headphones. |
 | `README.md` | 2026-12-08 | Section about ChordLooper Companion added above M-VAVE's text. |
 
 Added by Rorohiko Ltd.: `MODIFICATIONS.md`, `README_BUILD.md`, `docs/`.
