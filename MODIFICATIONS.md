@@ -12,6 +12,6 @@ Modified by Rorohiko Ltd.:
 | `app/screen.c` | 2026-12-08 | Factory bank removed from the preset browser; full DX7 operator editor (operator, pitch EG, COMMON pages and the algorithm diagram) removed, to free program space. |
 | `README.md` | 2026-12-08 | Section about ChordLooper Companion added above M-VAVE's text. |
 
-Added by Rorohiko Ltd.: `MODIFICATIONS.md`, `README_BUILD.md`, `docs/`.
+Added by Rorohiko Ltd.: `MODIFICATIONS.md`, `README_BUILD.md`, `docs/`, `tools/CPU-Load.html`.
 
 All other files are M-VAVE's, unchanged, under the licences given in `LICENSE.md` and `THIRD_PARTY.md`.

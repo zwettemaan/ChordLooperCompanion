@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>FM-1 CPU load</title>
+<style>
+  body { font: 14px/1.45 system-ui, sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; color: #222; }
+  label { display: block; margin: .4rem 0; }
+  input[type=text], input[type=number], select { font: inherit; padding: .15rem .3rem; }
+  input[type=text] { width: 14rem; }
+  button { font: inherit; padding: .3rem .9rem; margin-right: .5rem; }
+  table { border-collapse: collapse; margin-top: 1rem; }
+  th, td { border: 1px solid #ccc; padding: .25rem .6rem; text-align: right; }
+  th { background: #f3f3f3; }
+  #log { width: 100%; height: 12rem; font: 12px ui-monospace, monospace; margin-top: 1rem; }
+  .note { color: #666; }
+</style>
+</head>
+<body>
+<h1>FM-1 CPU load</h1>
+<p class="note">Holds 0, 1, 2… DX7 notes and reads the firmware's own timing over SysEx: command 18 (engine render time against the
+128-frame deadline, CPU-guard and overload counters) and command 19 (audio-interrupt overruns). Changes nothing on the FM-1,
+unless "Load the test voice" is ticked: that replaces the voice of each DX7 track on the chosen channels, unsaved.
+Open in Chrome or Edge; allow MIDI with SysEx.</p>
+
+<label>MIDI out <select id="output"></select></label>
+<label>MIDI in <select id="input"></select></label>
+<label>DX7 track channels (1–16, comma-separated; at most 8 notes each) <input type="text" id="channels" value="1,6"></label>
+<label>Notes held per step <input type="text" id="steps" value="0,1,2,4,8,12,16"></label>
+<label>Hold each step (s) <input type="number" id="hold" value="4" min="1" max="30"></label>
+<label><input type="checkbox" id="testvoice"> Load the test voice first (all six operators working, feedback 7, quiet)</label>
+<p><button id="run">Measure</button><button id="stop">Stop</button></p>
+
+<table id="results">
+  <thead><tr>
+    <th>notes</th><th>render median</th><th>render max</th><th>median load</th><th>max load</th>
+    <th>CPU guard Δ</th><th>overloads Δ</th><th>interrupt overruns Δ</th><th>voice capacity</th>
+  </tr></thead>
+  <tbody></tbody>
+</table>
+<p class="note">Render time is in 24 MHz ticks as the engine reports it; load is render time over the deadline. "Peak since boot" from
+both commands is in the log. A step whose CPU-guard or overload count rises means the FM-1 dropped or limited voices to keep up.</p>
+<textarea id="log" readonly></textarea>
+
+<script>
+'use strict';
+const VELOCITY = 100, LOWEST_NOTE = 48, NOTE_SPACING = 3, POLL_MS = 50, SETTLE_MS = 400, RELEASE_MS = 800;
+// Quiet worst case: algorithm 1, feedback 7, modulators at full output, every operator sustaining.
+const TEST_VOICE = '636363636363630027000000000000006300010007636363636363630027000000000000006300010007636363636363630027000000000000006300030007636363636363630027000000000000003c00010007636363636363630027000000000000006300020007636363636363630027000000000000003c000100076363636332323232000701230000000000001843505520544553542020';
+
+let access, output, input, stopped = false, token = 0;
+const log = text => { const el = document.getElementById('log'); el.value += text + '\n'; el.scrollTop = el.scrollHeight; };
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// Transfer protocol (app/transfer.c): F0 7D 'F' 'M' 02 cmd token-lo token-hi packed checksum F7. Payload bytes are packed
+// LSB-first into 7-bit data; the checksum makes the sum from 7D through it zero modulo 128. The FM-1 answers an exact
+// repeat with its cached reply, so every request carries a new token.
+function request(cmd) {
+  token = (token + 1) & 0x3fff;
+  const frame = [0xf0, 0x7d, 0x46, 0x4d, 0x02, cmd, token & 127, token >> 7];
+  const sum = frame.slice(1).reduce((a, b) => a + b, 0);
+  frame.push((128 - (sum & 127)) & 127, 0xf7);
+  return { frame, cmd, token };
+}
+function unpack(data) {
+  const bytes = []; let value = 0, bits = 0;
+  for (const d of data) { value |= d << bits; bits += 7; if (bits >= 8) { bytes.push(value & 255); value >>= 8; bits -= 8; } }
+  return bytes;
+}
+const u32 = (b, at) => (b[at] | b[at + 1] << 8 | b[at + 2] << 16 | b[at + 3] << 24) >>> 0;
+
+function ask(cmd) {
+  const { frame, token: t } = request(cmd);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { input.removeEventListener('midimessage', listen); reject(new Error('no reply to command ' + cmd)); }, 1500);
+    function listen(event) {
+      const m = event.data;
+      if (m.length < 10 || m[0] !== 0xf0 || m[1] !== 0x7d || m[2] !== 0x46 || m[3] !== 0x4d || m[4] !== 2) return;
+      if (m[5] !== (cmd | 64) || (m[6] | m[7] << 7) !== t) return;
+      clearTimeout(timer); input.removeEventListener('midimessage', listen);
+      const bytes = unpack(m.slice(8, m.length - 2));
+      if (bytes[0] !== 0) return reject(new Error('command ' + cmd + ' status ' + bytes[0]));
+      resolve(bytes.slice(1));
+    }
+    input.addEventListener('midimessage', listen);
+    output.send(frame);
+  });
+}
+async function engineStats() {
+  const b = await ask(18);
+  return { render: u32(b, 0), peak: u32(b, 4), midi: u32(b, 8), adapted: u32(b, 12), overloads: u32(b, 16),
+           capacity: u32(b, 20), gain: u32(b, 24), deadline: u32(b, 28) };
+}
+async function interruptStats() {
+  const b = await ask(19);
+  return { blocks: u32(b, 0), shortIntervals: u32(b, 4), overruns: u32(b, 8), peak: u32(b, 12) };
+}
+
+function voiceDump(channel) {
+  const data = TEST_VOICE.match(/../g).map(h => parseInt(h, 16));
+  const sum = data.reduce((a, b) => a + b, 0);
+  return [0xf0, 0x43, channel, 0x00, 0x01, 0x1b, ...data, (128 - (sum & 127)) & 127, 0xf7];
+}
+function notesFor(count, channels) {
+  const notes = [];
+  for (let i = 0; i < count; ++i) {
+    const channel = channels[i % channels.length], slot = Math.floor(i / channels.length);
+    notes.push([channel, LOWEST_NOTE + slot * NOTE_SPACING]);
+  }
+  return notes;
+}
+function allOff(channels) { for (const c of channels) output.send([0xb0 | c, 123, 0]); }
+const median = values => { const s = [...values].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : 0; };
+const percent = (ticks, deadline) => deadline ? (100 * ticks / deadline).toFixed(1) + ' %' : '–';
+
+async function measure() {
+  stopped = false;
+  output = access.outputs.get(document.getElementById('output').value);
+  input = access.inputs.get(document.getElementById('input').value);
+  const channels = document.getElementById('channels').value.split(',').map(s => parseInt(s, 10) - 1).filter(c => c >= 0 && c < 16);
+  const steps = document.getElementById('steps').value.split(',').map(s => parseInt(s, 10)).filter(n => n >= 0);
+  const holdMs = 1000 * Number(document.getElementById('hold').value);
+  if (!output || !input || !channels.length) { log('Choose MIDI ports and at least one channel.'); return; }
+  const most = Math.max(...steps);
+  if (most > 8 * channels.length) log(`Note: ${most} notes on ${channels.length} channel(s) is more than 8 per DX7 track; the FM-1 steals voices.`);
+  document.querySelector('#results tbody').innerHTML = '';
+  if (document.getElementById('testvoice').checked) {
+    for (const c of channels) { output.send(voiceDump(c)); await sleep(150); }
+    log('Test voice sent to channel(s) ' + channels.map(c => c + 1).join(', ') + '.');
+  }
+  const first = await engineStats(), firstInterrupt = await interruptStats();
+  log(`Start: deadline ${first.deadline} ticks, voice capacity ${first.capacity}, engine peak since boot ${first.peak} ` +
+      `(${percent(first.peak, first.deadline)}), interrupt peak since boot ${firstInterrupt.peak}, blocks ${firstInterrupt.blocks}.`);
+  for (const count of steps) {
+    if (stopped) break;
+    allOff(channels); await sleep(RELEASE_MS);
+    const notes = notesFor(count, channels);
+    for (const [c, n] of notes) output.send([0x90 | c, n, VELOCITY]);
+    await sleep(SETTLE_MS);
+    const before = await engineStats(), beforeInterrupt = await interruptStats();
+    const renders = [];
+    let last = before;
+    for (const end = performance.now() + holdMs; performance.now() < end && !stopped;) {
+      last = await engineStats(); renders.push(last.render); await sleep(POLL_MS);
+    }
+    const afterInterrupt = await interruptStats();
+    for (const [c, n] of notes) output.send([0x80 | c, n, 0]);
+    const row = [count, median(renders), Math.max(0, ...renders), percent(median(renders), last.deadline),
+                 percent(Math.max(0, ...renders), last.deadline), last.adapted - before.adapted, last.overloads - before.overloads,
+                 afterInterrupt.overruns - beforeInterrupt.overruns, last.capacity];
+    const tr = document.createElement('tr');
+    tr.innerHTML = row.map(v => `<td>${v}</td>`).join('');
+    document.querySelector('#results tbody').appendChild(tr);
+    log(`${count} notes: ${renders.length} readings, render ${renders.join(' ')}; engine peak since boot ${last.peak}, ` +
+        `interrupt peak since boot ${afterInterrupt.peak}`);
+  }
+  allOff(channels);
+  log('Done.');
+}
+
+document.getElementById('run').onclick = () => measure().catch(error => { allOff([...Array(16).keys()]); log('Stopped: ' + error.message); });
+document.getElementById('stop').onclick = () => { stopped = true; };
+navigator.requestMIDIAccess({ sysex: true }).then(a => {
+  access = a;
+  const fill = (id, ports) => {
+    const select = document.getElementById(id);
+    for (const port of ports.values()) {
+      const option = new Option(port.name, port.id);
+      if (/FM-?1/i.test(port.name)) option.selected = true;
+      select.add(option);
+    }
+  };
+  fill('output', access.outputs); fill('input', access.inputs);
+  log('MIDI ready.');
+}, error => log('No MIDI access: ' + error.message));
+</script>
+</body>
+</html>
